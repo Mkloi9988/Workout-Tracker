@@ -65,6 +65,18 @@
   .msg.ok{display:block;background:#123222;color:#bbf7d0}
   .msg a{color:inherit}
   .empty{color:var(--muted);text-align:center;padding:18px 0 22px;font-size:14px}
+  .prev{display:flex;gap:8px;align-items:center;justify-content:space-between;background:var(--bg);border:1px solid var(--line);
+    border-radius:10px;padding:8px 10px;margin-bottom:8px;font-size:13px;color:var(--muted)}
+  .prev.none{display:none}
+  .prev b{color:var(--text);font-weight:600}
+  .prev button{background:var(--line);color:var(--text);padding:6px 12px;font-size:13px;border-radius:8px;white-space:nowrap}
+  .link{background:transparent;color:var(--accent);padding:2px 4px;font-size:13px;border-radius:6px}
+  .hrow{border-top:1px solid var(--line);padding:10px 0}
+  .hrow:first-child{border-top:0}
+  .hname{font-weight:600;display:flex;justify-content:space-between;gap:8px;cursor:pointer}
+  .hsub{color:var(--muted);font-size:13px}
+  .hsess{margin:8px 0 0;padding:8px 10px;background:var(--bg);border-radius:8px;font-size:13px}
+  .hsess div+div{margin-top:6px}
 </style>
 </head>
 <body>
@@ -74,7 +86,7 @@
     <span class="timer" id="timer">0:00</span>
   </div>
   <div class="meta">
-    <span id="started"></span>
+    <span><span id="started"></span> · <button class="link" id="openHist">History</button></span>
     <span class="unit" id="unit"><button data-u="lb">lb</button><button data-u="kg">kg</button></span>
   </div>
 
@@ -107,6 +119,16 @@
   </div>
 </div>
 
+<div class="sheet" id="hsheet">
+  <div class="panel">
+    <h2>History</h2>
+    <div class="hsub" id="hstatus" style="margin-bottom:8px"></div>
+    <div id="hlist"></div>
+    <div class="row" style="margin-top:14px"><button class="sec" id="hclose">Close</button></div>
+  </div>
+</div>
+<datalist id="known"></datalist>
+
 <script>
 (function(){
   var KEY = "wt-draft-v1", UKEY = "wt-unit";
@@ -125,6 +147,150 @@
   var $ = function(id){ return document.getElementById(id); };
   function save(){ store.set(KEY, JSON.stringify(state)); }
   function esc(s){ return String(s).replace(/[&<>"]/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+
+  // ---------- history (per exercise) ----------
+  var HKEY = "wt-hist-v1", MAXS = 30;
+  var hist = {};
+  try { hist = JSON.parse(store.get(HKEY)) || {}; } catch(e){ hist = {}; }
+  var cloud = null, histMode = "local";
+
+  function keyOf(name){
+    var s0 = String(name).trim();
+    if (!s0) return "";
+    var n = s0.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+    if (!n){ var h = 0; for (var i = 0; i < s0.length; i++) h = (h * 31 + s0.charCodeAt(i)) | 0; n = "x" + Math.abs(h); }
+    return "lift-" + n;
+  }
+  function num(v){ var x = parseFloat(String(v).replace(",", ".")); return isFinite(x) ? x : null; }
+  function mergeSessions(a, b){
+    var m = {};
+    (a || []).concat(b || []).forEach(function(x){ if (x && x.id) m[x.id] = x; });
+    return Object.keys(m).map(function(k){ return m[k]; }).sort(function(x, y){ return y.t - x.t; }).slice(0, MAXS);
+  }
+  function persistLocal(){ store.set(HKEY, JSON.stringify(hist)); }
+  function conv(w, from){
+    if (w == null || from === unit) return w;
+    return Math.round((from === "lb" ? w * 0.45359237 : w / 0.45359237) * 2) / 2;
+  }
+  function fmtW(w){ return w == null ? "BW" : String(Math.round(w * 100) / 100); }
+  function dateLbl(t){ return new Date(t).toLocaleDateString([], { month: "short", day: "numeric" }); }
+  function setTxt(x, from){ return fmtW(conv(x.w, from)) + (x.r != null ? "×" + x.r : ""); }
+  function setsTxt(sess){ return sess.sets.map(function(x){ return setTxt(x, sess.unit); }).join(", ") + " " + unit; }
+  function lastSession(name){
+    var e = hist[keyOf(name)];
+    if (!e) return null;
+    for (var i = 0; i < e.sessions.length; i++) if (e.sessions[i].id !== String(state.start)) return e.sessions[i];
+    return null;
+  }
+  function refreshKnown(){
+    var names = Object.keys(hist).map(function(k){ return hist[k].name; }).filter(Boolean).sort();
+    $("known").innerHTML = names.map(function(n){ return '<option value="' + esc(n) + '">'; }).join("");
+  }
+  function refreshPrev(i){
+    var ex = state.exercises[i]; if (!ex) return;
+    var box = document.querySelector('[data-prev="' + i + '"]');
+    var s0 = ex.name.trim() ? lastSession(ex.name) : null;
+    if (box){
+      if (!s0){ box.className = "prev none"; box.innerHTML = ""; }
+      else {
+        box.className = "prev";
+        box.innerHTML = '<span>Last · ' + esc(dateLbl(s0.t)) + ': <b>' + esc(setsTxt(s0)) + '</b></span>' +
+          '<button data-act="copylast" data-i="' + i + '">Use</button>';
+      }
+    }
+    ex.sets.forEach(function(_, j){
+      var p = s0 && s0.sets[j];
+      var w = document.querySelector('input[data-i="' + i + '"][data-j="' + j + '"][data-f="w"]');
+      var r = document.querySelector('input[data-i="' + i + '"][data-j="' + j + '"][data-f="r"]');
+      if (w) w.placeholder = p && p.w != null ? fmtW(conv(p.w, s0.unit)) : unit;
+      if (r) r.placeholder = p && p.r != null ? String(p.r) : "reps";
+    });
+  }
+  function copyLast(i){
+    var ex = state.exercises[i], s0 = ex && lastSession(ex.name);
+    if (!s0) return;
+    s0.sets.forEach(function(p, j){
+      if (!ex.sets[j]) ex.sets[j] = { w: "", r: "" };
+      if (!String(ex.sets[j].w).trim() && p.w != null) ex.sets[j].w = String(conv(p.w, s0.unit));
+      if (!String(ex.sets[j].r).trim() && p.r != null) ex.sets[j].r = String(p.r);
+    });
+    save(); render();
+  }
+  function sessionsFromState(){
+    var out = [];
+    state.exercises.forEach(function(ex){
+      var name = ex.name.trim(); if (!name) return;
+      var sets = ex.sets.map(function(x){ return { w: num(x.w), r: num(x.r) }; })
+                        .filter(function(x){ return x.w != null || x.r != null; });
+      if (!sets.length) return;
+      out.push({ key: keyOf(name), name: name, session: { id: String(state.start), t: state.start, unit: unit, sets: sets } });
+    });
+    return out;
+  }
+  async function saveHistory(){
+    var items = sessionsFromState(), failed = 0;
+    items.forEach(function(it){
+      var cur = hist[it.key] || { name: it.name, sessions: [] };
+      hist[it.key] = { name: it.name, sessions: mergeSessions(cur.sessions, [it.session]) };
+    });
+    persistLocal(); refreshKnown();
+    if (cloud){
+      for (var m = 0; m < items.length; m++){
+        try { await cloud.col.doc(items[m].key).set(hist[items[m].key]); } catch(e){ failed++; }
+      }
+    }
+    return { count: items.length, failed: failed, cloud: !!cloud };
+  }
+  // Link to the account's private storage (so history follows you across devices)
+  (async function(){
+    try {
+      if (!window.claude || !window.claude.use) throw 0;
+      var db = await window.claude.use("db"), user = await window.claude.use("user");
+      if (!db || !user) throw 0;
+      var uid = await user.id();
+      if (!uid) throw 0;
+      var col = db.collection("data/users/" + uid);
+      var snap = await col.get(), seen = {};
+      snap.docs.forEach(function(d){
+        if (d.id.indexOf("lift-") !== 0) return;
+        var v = d.data() || {};
+        seen[d.id] = (v.sessions || []).length;
+        var cur = hist[d.id] || { name: v.name, sessions: [] };
+        hist[d.id] = { name: v.name || cur.name, sessions: mergeSessions(cur.sessions, v.sessions) };
+      });
+      cloud = { col: col }; histMode = "synced";
+      persistLocal(); refreshKnown();
+      // push up anything that so far only lives on this phone
+      for (var k in hist){
+        if (!(k in seen) || hist[k].sessions.length > seen[k]){
+          try { await col.doc(k).set(hist[k]); } catch(e){}
+        }
+      }
+    } catch(e){}
+    state.exercises.forEach(function(_, i){ refreshPrev(i); });
+  })();
+
+  function renderHistory(){
+    $("hstatus").textContent = histMode === "synced"
+      ? "Saved to your Claude account, so it's here on any device."
+      : "Stored on this phone. Use the app at least once a week so iOS keeps it.";
+    var keys = Object.keys(hist).filter(function(k){ return hist[k].sessions && hist[k].sessions.length; })
+      .sort(function(a, b){ return hist[b].sessions[0].t - hist[a].sessions[0].t; });
+    $("hlist").innerHTML = keys.length ? keys.map(function(k){
+      var e = hist[k], s0 = e.sessions[0];
+      return '<div class="hrow"><div class="hname"><span>' + esc(e.name) + '</span><span class="hsub">' + esc(dateLbl(s0.t)) + '</span></div>' +
+        '<div class="hsub">' + esc(setsTxt(s0)) + '</div>' +
+        '<div class="hsess" hidden>' + e.sessions.map(function(x){
+          return '<div><span class="hsub">' + esc(dateLbl(x.t)) + '</span> &nbsp;' + esc(setsTxt(x)) + '</div>';
+        }).join("") + '</div></div>';
+    }).join("") : '<div class="empty">Nothing yet. Finish a workout and your lifts show up here.</div>';
+  }
+  $("openHist").addEventListener("click", function(){ renderHistory(); $("hsheet").classList.add("open"); });
+  $("hclose").addEventListener("click", function(){ $("hsheet").classList.remove("open"); });
+  $("hlist").addEventListener("click", function(e){
+    var row = e.target.closest(".hrow"); if (!row) return;
+    var box = row.querySelector(".hsess"); if (box) box.hidden = !box.hidden;
+  });
 
   // ---------- render ----------
   function render(){
@@ -148,14 +314,16 @@
       }).join("");
       return '<div class="ex">' +
         '<div class="exhead">' +
-          '<input placeholder="Exercise (e.g. Bench press)" value="' + esc(ex.name) + '" data-i="'+i+'" data-f="name" autocomplete="off">' +
+          '<input placeholder="Exercise (e.g. Bench press)" value="' + esc(ex.name) + '" data-i="'+i+'" data-f="name" list="known" autocomplete="off" autocapitalize="words">' +
           '<button class="x" data-act="delex" data-i="'+i+'" aria-label="Remove exercise">×</button>' +
         '</div>' +
+        '<div class="prev none" data-prev="'+i+'"></div>' +
         (ex.sets.length ? '<div class="lbls"><span>#</span><span>Weight ('+unit+')</span><span>Reps</span><span></span></div>' : '') +
         sets +
         '<button class="ghost" data-act="addset" data-i="'+i+'">+ Add set</button>' +
       '</div>';
     }).join("");
+    state.exercises.forEach(function(_, i){ refreshPrev(i); });
   }
 
   // ---------- events ----------
@@ -168,6 +336,7 @@
     if (f === "name") state.exercises[i].name = t.value;
     else state.exercises[i].sets[+t.dataset.j][f] = t.value;
     save();
+    if (f === "name") refreshPrev(i);
   });
 
   $("list").addEventListener("click", function(e){
@@ -182,6 +351,8 @@
       if (ins.length) ins[ins.length-1].focus();
     } else if (b.dataset.act === "delset"){
       ex.sets.splice(+b.dataset.j, 1); save(); render();
+    } else if (b.dataset.act === "copylast"){
+      copyLast(i);
     } else if (b.dataset.act === "delex"){
       state.exercises.splice(i, 1); save(); render();
     }
@@ -259,7 +430,7 @@
   });
 
   // ---------- Google Calendar (direct, via Google sign-in) ----------
-  // Paste your OAuth client ID from Google Cloud here:
+  // OAuth client ID from Google Cloud:
   var CLIENT_ID = "PASTE_YOUR_CLIENT_ID.apps.googleusercontent.com";
   var SCOPE = "https://www.googleapis.com/auth/calendar.events";
   var TKEY = "wt-token", PKEY = "wt-pending", SKEY = "wt-oauth-state";
@@ -277,7 +448,6 @@
       scope: SCOPE, include_granted_scopes: "true", state: st
     });
   }
-  // Coming back from Google sign-in?
   var resume = false;
   if (location.hash.indexOf("access_token=") > -1){
     var h = new URLSearchParams(location.hash.slice(1));
@@ -288,6 +458,7 @@
     store.del(SKEY);
     history.replaceState(null, "", REDIRECT);
   } else if (location.hash.indexOf("error=") > -1){
+    store.del(PKEY);
     history.replaceState(null, "", REDIRECT);
   }
 
@@ -297,12 +468,10 @@
       method: "POST",
       headers: { "Authorization": "Bearer " + getToken(), "Content-Type": "application/json" },
       body: JSON.stringify({
-        summary: summaryTitle(),
-        description: summaryBody(),
+        summary: summaryTitle(), description: summaryBody(),
         start: { dateTime: start + ":00", timeZone: tz },
         end:   { dateTime: end + ":00",   timeZone: tz },
-        colorId: "10",
-        reminders: { useDefault: false }
+        colorId: "10", reminders: { useDefault: false }
       })
     });
     var body = null; try { body = await r.json(); } catch(e){}
@@ -316,7 +485,13 @@
     var start = $("tStart").value, end = $("tEnd").value;
     if (!start || !end){ setMsg("err", "Set a start and end time."); return; }
     if (end <= start){ setMsg("err", "End time needs to be after the start time."); return; }
-    if (CLIENT_ID.indexOf("PASTE_") === 0){ setMsg("err", "Calendar isn't set up yet — the Google client ID still needs to be added."); return; }
+
+    // lifts go into history first (safe to repeat: same workout never doubles up)
+    var hr = { count: 0 };
+    try { hr = await saveHistory(); } catch(e){}
+    var histNote = hr.count ? " Lifts added to your history." : "";
+
+    if (CLIENT_ID.indexOf("PASTE_") === 0){ setMsg("err", "Calendar isn't set up yet — the Google client ID still needs to be added." + histNote); return; }
     if (!getToken()){
       store.set(PKEY, JSON.stringify({ start: start, end: end }));
       setMsg("", ""); this.textContent = "Signing in to Google…"; this.disabled = true;
@@ -329,23 +504,19 @@
       var ev = await createEvent(start, end);
       saved = true;
       store.del(KEY);
-      setMsg("ok", "Saved to your Google Calendar." + (ev && ev.htmlLink ? ' <a href="'+esc(ev.htmlLink)+'" target="_blank" rel="noopener">Open event</a>' : ""));
+      setMsg("ok", "Saved to your Google Calendar." + histNote + (ev && ev.htmlLink ? ' <a href="'+esc(ev.htmlLink)+'" target="_blank" rel="noopener">Open event</a>' : ""));
       btn.textContent = "Start new workout"; btn.disabled = false;
       $("cancel").textContent = "Close";
     } catch(err){
-      if (err.status === 401){
+      if (err.status === 401 || err.status === 403){
         store.del(TKEY);
-        setMsg("err", "Your Google sign-in expired. Tap Save to sign in again.");
-        btn.textContent = "Save to Google Calendar";
-      } else if (err.status === 403){
-        setMsg("err", "Google denied access to your calendar: " + esc(err.message) + ". Tap Save to sign in again and allow calendar access.");
-        store.del(TKEY);
+        setMsg("err", (err.status === 401 ? "Your Google sign-in expired." : "Google denied calendar access: " + esc(err.message) + ".") + " Tap Save to sign in again." + histNote);
         btn.textContent = "Save to Google Calendar";
       } else if (err.status){
-        setMsg("err", "Google Calendar refused the event: " + esc(err.message));
+        setMsg("err", "Google Calendar refused the event: " + esc(err.message) + histNote);
         btn.textContent = "Try again";
       } else {
-        setMsg("err", "No connection to Google. Check your signal — your workout is kept on this phone, so you can save it later.");
+        setMsg("err", "No connection to Google. Your workout is kept on this phone, so you can save it later." + histNote);
         btn.textContent = "Try again";
       }
       btn.disabled = false;
@@ -361,7 +532,7 @@
     } catch(e){}
   }
 
-  render(); tick();
+  refreshKnown(); render(); tick();
 })();
 </script>
 </body>
