@@ -434,7 +434,13 @@
   var CLIENT_ID = "290167308625-votjgr7hk3hhip0uont64na5q9u25ior.apps.googleusercontent.com";
   var SCOPE = "https://www.googleapis.com/auth/calendar.events";
   var TKEY = "wt-token", PKEY = "wt-pending", SKEY = "wt-oauth-state";
+  var CANON = "https://mkloi9988.github.io/Workout-Tracker/";
   var REDIRECT = location.origin + location.pathname;
+  // Google needs the exact address; fix lowercase / missing slash / index.html variants
+  if (location.hostname === "mkloi9988.github.io"){
+    REDIRECT = CANON;
+    if (location.origin + location.pathname !== CANON){ location.replace(CANON + location.hash); }
+  }
 
   function getToken(){
     try { var t = JSON.parse(store.get(TKEY)); if (t && t.exp > Date.now() + 60000) return t.v; } catch(e){}
